@@ -24,13 +24,14 @@ class TelemetryEngine(Node):
         self.robot_states = {}
         self.telemetry_pub = self.create_publisher(String, '/fleet/telemetry_stream', 10)
 
-        # Subscribe to odometry for all 5 robots
+       # Subscribe to odometry for all 5 robots
         for i in range(1, 6):
             robot_id = f"robot_{i}"
             self.robot_states[robot_id] = {
                 "payload_kg": random.uniform(50.0, 450.0),
                 "base_temp": 35.0,
-                "vibration_rms": 0.5
+                "vibration_rms": 0.5,
+                "battery_pct": 100.0  # <-- NEW: Battery state initialized
             }
             self.create_subscription(
                 Odometry,
@@ -40,7 +41,6 @@ class TelemetryEngine(Node):
             )
 
     def odom_callback(self, msg, robot_id):
-        # Calculate speed
         linear_x = abs(msg.twist.twist.linear.x)
         angular_z = abs(msg.twist.twist.angular.z)
         speed = linear_x + (angular_z * 0.2)
@@ -48,16 +48,16 @@ class TelemetryEngine(Node):
         state = self.robot_states[robot_id]
         load_factor = state["payload_kg"] / 500.0
         
-        # Temperature simulation
+        # Physics Simulations
         if speed > 0.05:
             state["base_temp"] += (speed * load_factor * 0.3)
+            state["battery_pct"] -= (speed * load_factor * 0.05) # <-- NEW: Battery drains when moving
         else:
             state["base_temp"] = max(35.0, state["base_temp"] - 0.1)
             
-        # Vibration simulation
         vibration = 0.5 + (speed * load_factor * 2.5) + random.uniform(-0.05, 0.05)
+        state["battery_pct"] = max(0.0, state["battery_pct"]) # Prevent negative battery
         
-        # Time To Critical (85 C threshold)
         temp = state["base_temp"]
         ttc = max(0.0, (85.0 - temp) / 2.0) if temp < 85.0 else 0.0
         status = "CRITICAL" if ttc == 0 else "WARNING" if ttc < 10 else "NORMAL"
@@ -71,9 +71,9 @@ class TelemetryEngine(Node):
             "temperature_c": round(temp, 1),
             "vibration_rms": round(vibration, 2),
             "time_to_critical_min": round(ttc, 1),
+            "battery_pct": round(state["battery_pct"], 1), # <-- NEW: Included in broadcast
             "status": status
         }
-
         # Insert into MongoDB
         try:
             self.collection.insert_one(telemetry_data.copy())
