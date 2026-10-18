@@ -11,8 +11,8 @@ source /opt/ros/humble/setup.bash
 source ~/warehouse_ws/install/setup.bash
 export CYCLONEDDS_URI='<CycloneDDS><Domain><Discovery><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>100</MaxAutoParticipantIndex></Discovery></Domain></CycloneDDS>'
 
-echo "[1/3] Booting Gazebo Simulation (5 Robots)..."
-ros2 launch warehouse_gazebo system.launch.py robot_count:=5 controller:=classical gui:=true > /dev/null 2>&1 &
+echo "[1/3] Booting Gazebo Simulation (6 Robots)..."
+ros2 launch warehouse_gazebo system.launch.py robot_count:=6 controller:=classical gui:=true > /dev/null 2>&1 &
 sleep 6 
 
 echo "[2/3] Starting ROS 2 Web Bridge (Port 9090)..."

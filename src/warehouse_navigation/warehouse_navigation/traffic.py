@@ -13,8 +13,9 @@ class ReservationDecision:
 
 
 class TimeSpaceReservationTable:
-    def __init__(self, horizon_steps: int = 60):
+    def __init__(self, horizon_steps: int = 60, time_margin: int = 3):
         self.horizon_steps = horizon_steps
+        self.time_margin = time_margin
         self.wait_age: dict[str, int] = {}
 
     def arbitrate(self, robot_paths: Mapping[str, list[Cell]]) -> dict[str, ReservationDecision]:
@@ -31,9 +32,13 @@ class TimeSpaceReservationTable:
             path = robot_paths[robot_id][:self.horizon_steps]
             conflict = ''
             for step, cell in enumerate(path):
-                owner = occupancy.get((cell, step))
-                if owner and owner != robot_id:
-                    conflict = owner
+                # THE FIX: Check for spatial conflicts within a +/- 3 step window
+                for t in range(max(0, step - self.time_margin), step + self.time_margin + 1):
+                    owner = occupancy.get((cell, t))
+                    if owner and owner != robot_id:
+                        conflict = owner
+                        break
+                if conflict:
                     break
                 if step and (cell, path[step - 1], step) in edges:
                     conflict = edges[(cell, path[step - 1], step)]

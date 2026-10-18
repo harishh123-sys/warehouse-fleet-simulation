@@ -26,14 +26,12 @@ from .allocator import (
     TaskRecord,
 )
 
-
 ROBOT_CHARGING = 4
-
 
 class FleetManager(Node):
     def __init__(self) -> None:
         super().__init__('fleet_manager')
-        self.declare_parameter('robot_count', 5)
+        self.declare_parameter('robot_count', 6)
         self.declare_parameter('robot_prefix', 'robot')
         self.declare_parameter('allocator_mode', 'hungarian')
         self.declare_parameter('allocation_period_s', 1.0)
@@ -43,6 +41,7 @@ class FleetManager(Node):
         self.declare_parameter('distance_weight', 1.0)
         self.declare_parameter('battery_weight', 0.25)
         self.declare_parameter('priority_weight', 0.10)
+        self.declare_parameter('effort_weight', 50.0)
         self.declare_parameter(
             'charging_dock_coordinates',
             [-5.5, -3.5, -5.5, -4.5, -5.5, 4.5],
@@ -53,20 +52,15 @@ class FleetManager(Node):
         self.status_timeout_s = float(self.get_parameter('status_timeout_s').value)
         self.low_battery_threshold = float(self.get_parameter('low_battery_threshold').value)
         self.charging_release_threshold = float(self.get_parameter('charging_release_threshold').value)
-        if self.robot_count < 1:
-            raise ValueError('robot_count must be positive.')
-        if not 0.0 < self.low_battery_threshold < self.charging_release_threshold <= 100.0:
-            raise ValueError('Battery thresholds must satisfy 0 < low < release <= 100.')
 
         dock_values = list(self.get_parameter('charging_dock_coordinates').value)
-        if len(dock_values) < 2 or len(dock_values) % 2:
-            raise ValueError('charging_dock_coordinates must contain x/y pairs.')
         self.charging_docks = list(zip(dock_values[::2], dock_values[1::2]))
 
         weights = AllocationWeights(
             distance=float(self.get_parameter('distance_weight').value),
             battery=float(self.get_parameter('battery_weight').value),
             priority=float(self.get_parameter('priority_weight').value),
+            effort=float(self.get_parameter('effort_weight').value),
         )
         self.hungarian_allocator = HungarianAllocator(weights)
         self.ga_allocator = GeneticAlgorithmAllocatorHook()
@@ -112,14 +106,8 @@ class FleetManager(Node):
         self.assign_task_service = self.create_service(AssignTask, '/fleet/assign_task', self._on_assign_task)
         period = float(self.get_parameter('allocation_period_s').value)
         self.allocation_timer = self.create_timer(period, self._run_allocation_cycle)
-        self.get_logger().info(
-            f'Fleet manager ready for {self.robot_count} robots; allocator={self.allocator_mode}.')
 
     def _on_status(self, expected_id: str, message: RobotStatus) -> None:
-        if message.robot_id and message.robot_id != expected_id:
-            self.get_logger().warning(
-                f'Ignoring mismatched status robot_id={message.robot_id!r} on /{expected_id}/status.')
-            return
         pose = message.current_pose.pose.position
         self.robots[expected_id] = RobotSnapshot(
             robot_id=expected_id,
@@ -133,12 +121,8 @@ class FleetManager(Node):
         self._release_charging_dock_if_ready(expected_id)
 
     def _on_task_result(self, expected_id: str, message: TaskResult) -> None:
-        if message.robot_id not in ('', expected_id):
-            self.get_logger().warning(f'Ignoring task result from {message.robot_id!r} on {expected_id}.')
-            return
         task = self.tasks.get(message.task_id)
         if task is None or task.assigned_robot_id != expected_id:
-            self.get_logger().warning(f'Ignoring unknown or mismatched task result {message.task_id!r}.')
             return
         if task.status == 3:
             return
@@ -148,26 +132,14 @@ class FleetManager(Node):
             if robot is not None:
                 robot.state = ROBOT_IDLE
                 robot.current_task_id = ''
-            self.get_logger().info(f'Task {task.task_id} completed by {expected_id}.')
         else:
             task.status = TASK_PENDING
             task.assigned_robot_id = ''
-            self.get_logger().error(
-                f'Task {task.task_id} failed on {expected_id}: {message.message}; requeued.')
 
     def _on_assign_task(self, request: AssignTask.Request, response: AssignTask.Response) -> AssignTask.Response:
         message = request.task
-        if not message.task_id:
+        if not message.task_id or message.task_id in self.tasks:
             response.accepted = False
-            response.message = 'task_id must not be empty.'
-            return response
-        if message.task_id in self.tasks:
-            response.accepted = False
-            response.message = f'task_id {message.task_id!r} already exists.'
-            return response
-        if request.robot_id and request.robot_id not in self.robot_ids:
-            response.accepted = False
-            response.message = f'Unknown robot {request.robot_id!r}.'
             return response
 
         task = TaskRecord(
@@ -185,22 +157,24 @@ class FleetManager(Node):
         self._run_allocation_cycle()
         response.accepted = True
         response.assigned_robot_id = self.tasks[task.task_id].assigned_robot_id
-        response.message = (
-            'Task assigned.' if response.assigned_robot_id else
-            'Task queued; waiting for a fresh, idle robot above the battery threshold.'
-        )
         return response
 
     def _fresh_robots(self) -> list[RobotSnapshot]:
         now = monotonic()
-        snapshots = []
         for robot_id, robot in self.robots.items():
             robot.fresh = now - self.status_updated_at.get(robot_id, 0.0) <= self.status_timeout_s
-            snapshots.append(robot)
-        return snapshots
+        return list(self.robots.values())
 
     def _run_allocation_cycle(self) -> None:
         robots = self._fresh_robots()
+        
+        # Calculate active tasks for workload balancing
+        for robot in robots:
+            robot.active_task_count = sum(
+                1 for t in self.tasks.values() 
+                if t.assigned_robot_id == robot.robot_id and t.status in (TASK_PENDING, TASK_ASSIGNED)
+            )
+
         self._divert_low_battery_robots(robots)
         allocatable_robots = [
             robot for robot in robots
@@ -213,14 +187,9 @@ class FleetManager(Node):
         assignments = []
         if self.allocator_mode == 'genetic_hook':
             assignments = self.ga_allocator.allocate(allocatable_robots, pending_tasks) or []
-            if not assignments:
-                self.get_logger().warning('GA hook returned no allocation; using Hungarian fallback.')
-        elif self.allocator_mode != 'hungarian':
-            self.get_logger().warning(
-                f'Unknown allocator_mode={self.allocator_mode!r}; using Hungarian fallback.')
-
         if not assignments:
             assignments = self.hungarian_allocator.allocate(allocatable_robots, pending_tasks)
+            
         for assignment in assignments:
             task = self.tasks[assignment.task_id]
             robot = self.robots[assignment.robot_id]
@@ -231,70 +200,51 @@ class FleetManager(Node):
             outgoing_task = deepcopy(self.task_messages[task.task_id])
             outgoing_task.status = TASK_ASSIGNED
             self.assignment_publishers[assignment.robot_id].publish(outgoing_task)
-            self.get_logger().info(
-                f'Assigned task {task.task_id} to {assignment.robot_id}; cost={assignment.cost:.2f}.')
 
     def _divert_low_battery_robots(self, robots: list[RobotSnapshot]) -> None:
         for robot in robots:
-            if not robot.fresh or robot.state == ROBOT_FAULT:
-                continue
-            if robot.battery_percentage >= self.low_battery_threshold:
+            if not robot.fresh or robot.state == ROBOT_FAULT or robot.battery_percentage >= self.low_battery_threshold:
                 continue
             if robot.robot_id in self.dock_reservations.values():
                 continue
             self._requeue_current_task(robot)
             dock_index = self._nearest_vacant_dock(robot)
             if dock_index is None:
-                self.get_logger().warning(f'No vacant charging dock for low-battery robot {robot.robot_id}.')
                 continue
             self.dock_reservations[dock_index] = robot.robot_id
             robot.state = ROBOT_CHARGING
             robot.current_task_id = ''
             self._publish_charging_goal(robot.robot_id, dock_index)
-            self.get_logger().warning(
-                f'{robot.robot_id} is below {self.low_battery_threshold:.1f}%; reserving dock {dock_index + 1}.')
 
     def _requeue_current_task(self, robot: RobotSnapshot) -> None:
-        if not robot.current_task_id or robot.current_task_id not in self.tasks:
-            return
-        task = self.tasks[robot.current_task_id]
-        if task.status == TASK_ASSIGNED:
-            task.status = TASK_PENDING
-            task.assigned_robot_id = ''
-            self.get_logger().warning(f'Requeued task {task.task_id} due to low battery on {robot.robot_id}.')
+        if robot.current_task_id and robot.current_task_id in self.tasks:
+            task = self.tasks[robot.current_task_id]
+            if task.status == TASK_ASSIGNED:
+                task.status = TASK_PENDING
+                task.assigned_robot_id = ''
 
     def _nearest_vacant_dock(self, robot: RobotSnapshot) -> int | None:
-        vacant = [
-            index for index in range(len(self.charging_docks))
-            if index not in self.dock_reservations
-        ]
+        vacant = [i for i in range(len(self.charging_docks)) if i not in self.dock_reservations]
         if not vacant:
             return None
-        return min(
-            vacant,
-            key=lambda index: (robot.x - self.charging_docks[index][0]) ** 2
-            + (robot.y - self.charging_docks[index][1]) ** 2,
-        )
+        return min(vacant, key=lambda i: (robot.x - self.charging_docks[i][0])**2 + (robot.y - self.charging_docks[i][1])**2)
 
     def _publish_charging_goal(self, robot_id: str, dock_index: int) -> None:
-        x_position, y_position = self.charging_docks[dock_index]
+        x, y = self.charging_docks[dock_index]
         goal = PoseStamped()
         goal.header.stamp = self.get_clock().now().to_msg()
         goal.header.frame_id = f'{robot_id}/odom'
-        goal.pose.position.x = float(x_position)
-        goal.pose.position.y = float(y_position)
+        goal.pose.position.x = float(x)
+        goal.pose.position.y = float(y)
         goal.pose.orientation.w = 1.0
         self.charging_goal_publishers[robot_id].publish(goal)
 
     def _release_charging_dock_if_ready(self, robot_id: str) -> None:
         robot = self.robots.get(robot_id)
-        if robot is None or robot.battery_percentage < self.charging_release_threshold:
-            return
-        for dock_index, reserved_robot_id in list(self.dock_reservations.items()):
-            if reserved_robot_id == robot_id:
-                del self.dock_reservations[dock_index]
-                self.get_logger().info(f'Released charging dock {dock_index + 1} from {robot_id}.')
-
+        if robot and robot.battery_percentage >= self.charging_release_threshold:
+            for dock_index, res_id in list(self.dock_reservations.items()):
+                if res_id == robot_id:
+                    del self.dock_reservations[dock_index]
 
 def main(args=None) -> None:
     rclpy.init(args=args)

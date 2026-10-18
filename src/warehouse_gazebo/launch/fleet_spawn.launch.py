@@ -93,7 +93,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-        DeclareLaunchArgument('num_robots', default_value='5', description='Fleet size: 1 through 20.'),
+        DeclareLaunchArgument('num_robots', default_value='6', description='Fleet size: 1 through 20.'),
         DeclareLaunchArgument('robot_prefix', default_value='robot', description='Namespace/entity prefix.'),
         DeclareLaunchArgument('use_sim_time', default_value='true', description='Use Gazebo simulation time.'),
         DeclareLaunchArgument('start_gazebo', default_value='true', description='Set false to attach to an existing Gazebo server.'),

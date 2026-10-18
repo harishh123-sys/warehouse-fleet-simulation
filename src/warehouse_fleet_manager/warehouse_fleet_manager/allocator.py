@@ -7,20 +7,18 @@ from typing import Iterable
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-
 TASK_PENDING = 0
 TASK_ASSIGNED = 1
 ROBOT_IDLE = 0
 ROBOT_FAULT = 5
 UNAVAILABLE_COST = 1.0e12
 
-
 @dataclass(frozen=True)
 class AllocationWeights:
     distance: float = 1.0
     battery: float = 0.25
     priority: float = 0.10
-
+    effort: float = 50.0  # Heavily weigh active workloads to balance the fleet
 
 @dataclass
 class RobotSnapshot:
@@ -31,16 +29,16 @@ class RobotSnapshot:
     y: float
     current_task_id: str = ''
     fresh: bool = True
+    active_task_count: int = 0  # Tracks queue length
 
     @property
     def is_assignable(self) -> bool:
+        # Relaxed constraint: allows busy robots to receive queued tasks
         return (
             self.fresh
-            and self.state == ROBOT_IDLE
-            and not self.current_task_id
+            and self.state != ROBOT_FAULT
             and self.battery_percentage >= 0.0
         )
-
 
 @dataclass
 class TaskRecord:
@@ -54,16 +52,14 @@ class TaskRecord:
     requested_robot_id: str = ''
     assigned_robot_id: str = ''
 
-
 @dataclass(frozen=True)
 class Assignment:
     task_id: str
     robot_id: str
     cost: float
 
-
 class HungarianAllocator:
-    """Kuhn-Munkres assignment with distance, battery, and priority costs."""
+    """Kuhn-Munkres assignment with distance, battery, priority, and effort costs."""
 
     def __init__(self, weights: AllocationWeights):
         self.weights = weights
@@ -71,12 +67,14 @@ class HungarianAllocator:
     def cost(self, robot: RobotSnapshot, task: TaskRecord) -> float:
         distance = hypot(robot.x - task.pickup_x, robot.y - task.pickup_y)
         battery_penalty = 100.0 - min(100.0, max(0.0, robot.battery_percentage))
-        # Higher uint8 priority means more urgent and therefore a smaller penalty.
         priority_penalty = 100.0 - min(100.0, max(0.0, float(task.priority)))
+        effort_penalty = float(robot.active_task_count)
+        
         return (
             self.weights.distance * distance
             + self.weights.battery * battery_penalty
             + self.weights.priority * priority_penalty
+            + self.weights.effort * effort_penalty
         )
 
     def allocate(
@@ -109,14 +107,7 @@ class HungarianAllocator:
             ))
         return assignments
 
-
 class GeneticAlgorithmAllocatorHook:
-    """Extension point for a future batch genetic allocator.
-
-    Override ``allocate`` in a project-specific implementation. Returning None
-    retains deterministic Hungarian allocation as a safe fallback.
-    """
-
     def allocate(
         self,
         _robots: Iterable[RobotSnapshot],
