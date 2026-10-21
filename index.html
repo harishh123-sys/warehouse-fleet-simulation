@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Fleet Fusion — AMR Command</title>
+<script src="https://cdn.jsdelivr.net/npm/eventemitter2@6.4.9/lib/eventemitter2.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0A0D12;
+    --panel:#10141B;
+    --panel-raised:#151B24;
+    --border:#232B37;
+    --border-bright:#3A4557;
+    --text:#E7EBF1;
+    --text-dim:#8792A3;
+    --text-faint:#525C6B;
+    --amber:#FFB020;
+    --amber-dim:rgba(255,176,32,0.12);
+    --green:#3ECF8E;
+    --green-dim:rgba(62,207,142,0.12);
+    --red:#FF5C5C;
+    --red-dim:rgba(255,92,92,0.12);
+    --blue:#4FA8E0;
+    --purple:#9C8CFF;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{
+    margin:0;
+    font-family:'IBM Plex Sans',sans-serif;
+    background:
+      linear-gradient(var(--bg),var(--bg)),
+      repeating-linear-gradient(0deg, rgba(255,255,255,0.025) 0 1px, transparent 1px 48px),
+      repeating-linear-gradient(90deg, rgba(255,255,255,0.025) 0 1px, transparent 1px 48px);
+    color:var(--text);
+    height:100vh;
+    display:flex;
+    flex-direction:column;
+    overflow:hidden;
+  }
+  .mono{font-family:'IBM Plex Mono',monospace;}
+
+  header{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:16px 24px;
+    border-bottom:1px solid var(--border);
+    background:rgba(16,20,27,0.6);
+    backdrop-filter:blur(6px);
+    flex-shrink:0;
+  }
+  .brand{display:flex;align-items:baseline;gap:14px;}
+  .brand h1{
+    font-size:16px;
+    font-weight:600;
+    letter-spacing:0.2px;
+    margin:0;
+  }
+  .brand .sub{
+    font-size:12.5px;
+    color:var(--text-dim);
+  }
+  .brand .divider{width:1px;height:14px;background:var(--border-bright);}
+
+  .status-pill{
+    display:flex;align-items:center;gap:8px;
+    font-size:12.5px;font-weight:500;
+    padding:6px 12px;
+    border:1px solid var(--border);
+    border-radius:3px;
+    color:var(--text-dim);
+  }
+  .status-dot{width:7px;height:7px;border-radius:50%;background:var(--text-faint);}
+  .status-pill.online{color:var(--green);border-color:rgba(62,207,142,0.3);background:var(--green-dim);}
+  .status-pill.online .status-dot{background:var(--green);box-shadow:0 0 8px var(--green);}
+  .status-pill.offline{color:var(--red);border-color:rgba(255,92,92,0.3);background:var(--red-dim);}
+  .status-pill.offline .status-dot{background:var(--red);}
+
+  .switch{
+    display:flex;
+    border:1px solid var(--border);
+    border-radius:3px;
+    overflow:hidden;
+  }
+  .switch button{
+    appearance:none;border:none;background:transparent;
+    color:var(--text-dim);
+    font-family:'IBM Plex Sans',sans-serif;
+    font-size:12.5px;font-weight:500;
+    padding:9px 16px;
+    cursor:pointer;
+    border-right:1px solid var(--border);
+    transition:background .15s, color .15s;
+  }
+  .switch button:last-child{border-right:none;}
+  .switch button:hover{color:var(--text);}
+  .switch button.active{background:var(--amber-dim);color:var(--amber);}
+
+  .shell{display:flex;flex:1;min-height:0;}
+
+  .roster{
+    width:252px;
+    flex-shrink:0;
+    border-right:1px solid var(--border);
+    padding:18px 14px;
+    overflow-y:auto;
+  }
+  .roster-label{
+    font-size:12px;color:var(--text-dim);font-weight:500;
+    margin:0 4px 12px;
+  }
+  .robot-card{
+    position:relative;
+    padding:12px 14px;
+    margin-bottom:8px;
+    border:1px solid var(--border);
+    border-radius:3px;
+    cursor:pointer;
+    transition:border-color .15s, background .15s;
+  }
+  .robot-card:hover{border-color:var(--border-bright);}
+  .robot-card.selected{
+    border-color:var(--amber);
+    background:var(--amber-dim);
+  }
+  .robot-card.selected::before,
+  .robot-card.selected::after{
+    content:"";
+    position:absolute;
+    width:8px;height:8px;
+    border:1.5px solid var(--amber);
+  }
+  .robot-card.selected::before{top:-1px;left:-1px;border-right:none;border-bottom:none;}
+  .robot-card.selected::after{bottom:-1px;right:-1px;border-left:none;border-top:none;}
+
+  .robot-card-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;}
+  .robot-id{font-size:13px;font-weight:600;}
+  .robot-badge{
+    font-size:10.5px;font-weight:600;
+    padding:1px 6px;border-radius:2px;
+    background:var(--panel-raised);
+    color:var(--text-faint);
+    border:1px solid var(--border);
+  }
+  .robot-badge.has-queue{color:var(--blue);border-color:rgba(79,168,224,0.35);}
+
+  .robot-meta{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-dim);margin-bottom:8px;}
+  .dot-sm{width:6px;height:6px;border-radius:50%;background:var(--text-faint);flex-shrink:0;}
+  .dot-sm.normal{background:var(--green);}
+  .dot-sm.warning{background:var(--amber);}
+  .dot-sm.critical{background:var(--red);}
+
+  .batt-track{height:4px;border-radius:2px;background:var(--panel-raised);overflow:hidden;}
+  .batt-fill{height:100%;background:var(--green);width:100%;transition:width .3s;}
+  .batt-fill.low{background:var(--amber);}
+  .batt-fill.crit{background:var(--red);}
+
+  main{flex:1;min-width:0;overflow-y:auto;padding:22px 26px;}
+  .page{display:none;}
+  .page.active{display:block;}
+
+  .readouts{
+    display:grid;
+    grid-template-columns:repeat(4,1fr);
+    gap:14px;
+    margin-bottom:20px;
+  }
+  .readout{
+    border:1px solid var(--border);
+    background:var(--panel);
+    border-radius:3px;
+    padding:14px 16px;
+  }
+  .readout .k{font-size:11.5px;color:var(--text-dim);margin-bottom:8px;}
+  .readout .v{font-size:22px;font-weight:600;}
+  .readout .v.mono{font-family:'IBM Plex Mono',monospace;}
+
+  .panel{
+    border:1px solid var(--border);
+    background:var(--panel);
+    border-radius:3px;
+    padding:16px 18px 12px;
+    margin-bottom:14px;
+    height:220px;
+    position:relative;
+  }
+  .panel-title{font-size:12.5px;color:var(--text-dim);margin-bottom:8px;display:flex;justify-content:space-between;align-items:baseline;}
+  .panel-title .unit{color:var(--text-faint);}
+  .panel-title .current-wrap{display:flex;align-items:baseline;gap:5px;}
+  .panel-title .current-val{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:15px;
+    font-weight:600;
+    color:var(--text);
+  }
+  .chart-wrap{height:calc(100% - 26px);}
+
+  .mission-grid{
+    display:grid;
+    grid-template-columns:340px 1fr;
+    gap:18px;
+    align-items:start;
+  }
+  .form-panel, .queue-panel{
+    border:1px solid var(--border);
+    background:var(--panel);
+    border-radius:3px;
+    padding:20px;
+  }
+  .form-panel h2, .queue-panel h2{font-size:14.5px;font-weight:600;margin:0 0 4px;}
+  .form-panel .hint, .queue-panel .hint{font-size:12px;color:var(--text-dim);margin:0 0 18px;}
+  .field-label{font-size:11.5px;color:var(--text-dim);margin-bottom:6px;display:block;}
+  .coord-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;}
+  input.field{
+    width:100%;
+    background:var(--bg);
+    border:1px solid var(--border);
+    color:var(--text);
+    font-family:'IBM Plex Mono',monospace;
+    font-size:13px;
+    padding:9px 10px;
+    border-radius:3px;
+    outline:none;
+  }
+  input.field:focus{border-color:var(--amber);}
+  .btn-primary{
+    width:100%;
+    background:var(--amber);
+    color:#1A1102;
+    border:none;
+    font-family:'IBM Plex Sans',sans-serif;
+    font-weight:600;
+    font-size:13.5px;
+    padding:11px;
+    border-radius:3px;
+    cursor:pointer;
+    margin-top:4px;
+    transition:filter .15s;
+  }
+  .btn-primary:hover{filter:brightness(1.08);}
+
+  .queue-panel-head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px;}
+  .queue-tag{
+    font-size:11px;font-weight:600;
+    padding:4px 10px;border-radius:2px;
+    border:1px solid var(--border);
+    color:var(--text-dim);
+    white-space:nowrap;
+  }
+  .queue-tag.executing{color:var(--blue);border-color:rgba(79,168,224,0.35);background:rgba(79,168,224,0.1);}
+
+  .fleet-strip{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap;}
+  .fleet-chip{
+    font-size:11px;
+    font-family:'IBM Plex Mono',monospace;
+    padding:4px 8px;
+    border:1px solid var(--border);
+    border-radius:2px;
+    color:var(--text-dim);
+  }
+
+  .task-row{
+    display:flex;justify-content:space-between;align-items:center;
+    padding:11px 12px;
+    margin-bottom:6px;
+    border:1px solid var(--border);
+    border-left:2px solid var(--border-bright);
+    border-radius:2px;
+    background:var(--bg);
+  }
+  .task-row.active-task{border-left-color:var(--green);background:var(--green-dim);}
+  .task-row .task-id{font-family:'IBM Plex Mono',monospace;font-size:12.5px;}
+  .task-row .task-tag{
+    font-size:10px;font-weight:600;color:var(--green);margin-right:8px;
+  }
+  .task-row .coords{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--text-dim);}
+  .task-index{color:var(--text-faint);font-family:'IBM Plex Mono',monospace;font-size:11.5px;margin-right:8px;}
+  .empty-note{font-size:12.5px;color:var(--text-faint);text-align:center;padding:40px 0;}
+
+  ::-webkit-scrollbar{width:8px;height:8px;}
+  ::-webkit-scrollbar-track{background:transparent;}
+  ::-webkit-scrollbar-thumb{background:var(--border-bright);border-radius:4px;}
+
+  /* --- MOBILE OPTIMIZATION OVERRIDES --- */
+  @media (max-width:900px){
+    header { flex-direction: column; align-items: flex-start; gap: 14px; padding: 16px; }
+    .header-controls { width: 100%; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .shell { flex-direction: column; overflow-y: auto; }
+    .roster { width: 100%; max-height: max-content; border-right: none; border-bottom: 1px solid var(--border); padding: 12px 16px; flex-shrink: 0; }
+    #roster-list { display: flex; overflow-x: auto; gap: 12px; padding-bottom: 8px; }
+    .robot-card { min-width: 240px; margin-bottom: 0; flex-shrink: 0; }
+    main { overflow-y: visible; padding: 16px; }
+    .mission-grid { grid-template-columns: 1fr; }
+    .readouts { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  }
+  
+  @media (max-width:500px){
+    .readouts { grid-template-columns: 1fr; }
+    .coord-row { grid-template-columns: 1fr; gap: 4px; margin-bottom: 12px; }
+    .switch button { padding: 9px 12px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <h1>Fleet Fusion</h1>
+    <div class="divider"></div>
+    <span class="sub">AMR warehouse deployment</span>
+  </div>
+  <div class="header-controls" style="display:flex;align-items:center;gap:14px;">
+    <div class="switch">
+      <button class="active" id="tab-analytics" onclick="switchTab('analytics')">Telemetry</button>
+      <button id="tab-mission" onclick="switchTab('mission')">Mission queue</button>
+    </div>
+    <div class="status-pill offline" id="connection-status">
+      <span class="status-dot"></span><span id="connection-text">Bridge offline</span>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <div class="roster">
+    <p class="roster-label">Fleet roster</p>
+    <div id="roster-list"></div>
+  </div>
+
+  <main>
+    <div id="page-analytics" class="page active">
+      <div class="readouts">
+        <div class="readout"><div class="k">Engine status</div><div class="v" id="valStatus">STANDBY</div></div>
+        <div class="readout"><div class="k">Battery level</div><div class="v mono" id="valBattery">100.0%</div></div>
+        <div class="readout"><div class="k">Time to critical</div><div class="v mono" id="valTTC">— min</div></div>
+        <div class="readout"><div class="k">Payload mass</div><div class="v mono" id="valPayload">0.0 kg</div></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title"><span>Kinematic velocity</span><span class="current-wrap"><span class="current-val" id="velCurrentVal">—</span><span class="unit">m/s</span></span></div>
+        <div class="chart-wrap"><canvas id="velocityChart"></canvas></div>
+      </div>
+      <div class="panel">
+        <div class="panel-title"><span>Thermal load</span><span class="current-wrap"><span class="current-val" id="tempCurrentVal">—</span><span class="unit">°C</span></span></div>
+        <div class="chart-wrap"><canvas id="tempChart"></canvas></div>
+      </div>
+      <div class="panel">
+        <div class="panel-title"><span>Chassis vibration</span><span class="current-wrap"><span class="current-val" id="vibCurrentVal">—</span><span class="unit">m/s² RMS</span></span></div>
+        <div class="chart-wrap"><canvas id="vibChart"></canvas></div>
+      </div>
+      <div class="panel">
+        <div class="panel-title"><span>Battery level</span><span class="current-wrap"><span class="current-val" id="battCurrentVal">—</span><span class="unit">%</span></span></div>
+        <div class="chart-wrap"><canvas id="battChart"></canvas></div>
+      </div>
+    </div>
+
+    <div id="page-mission" class="page">
+      <div class="mission-grid">
+        <div class="form-panel">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:18px;">
+            <div>
+              <h2 style="margin-bottom:0;">Add task to sequence</h2>
+              <p class="hint" style="margin:0;">Dispatches via active allocation rules</p>
+            </div>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; padding-bottom:12px; border-bottom:1px solid var(--border);">
+            <span class="field-label" style="margin:0;">Allocation Mode</span>
+            <label style="font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer; color:var(--amber);">
+              <input type="checkbox" id="autoAssignToggle" checked> Auto-Assign (Optimal)
+            </label>
+          </div>
+
+          <span class="field-label">Pickup coordinates (x, y)</span>
+          <div class="coord-row">
+            <input type="number" id="pickX" value="0.0" step="0.5" class="field">
+            <input type="number" id="pickY" value="-4.5" step="0.5" class="field">
+          </div>
+          <span class="field-label">Drop-off coordinates (x, y)</span>
+          <div class="coord-row">
+            <input type="number" id="dropX" value="2.0" step="0.5" class="field">
+            <input type="number" id="dropY" value="-4.5" step="0.5" class="field">
+          </div>
+          <button class="btn-primary" onclick="queueTask()">Enqueue task</button>
+        </div>
+
+        <div class="queue-panel">
+          <div class="queue-panel-head">
+            <div>
+              <h2 id="queue-title">Execution queue — R-01</h2>
+              <p class="hint">Runs one task at a time; next task dispatches when velocity returns to zero</p>
+            </div>
+            <span class="queue-tag" id="queue-status">Idle</span>
+          </div>
+          <div class="fleet-strip" id="fleet-strip"></div>
+          <div id="queue-list"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+  const ROBOT_IDS = ["robot_1","robot_2","robot_3","robot_4","robot_5","robot_6"];
+  const LABELS = { robot_1:"R-01", robot_2:"R-02", robot_3:"R-03", robot_4:"R-04", robot_5:"R-05", robot_6:"R-06" };
+  var selectedRobot = "robot_1";
+  var latestTelemetry = {};
+
+  function switchTab(id){
+    document.querySelectorAll('.switch button').forEach(b=>b.classList.remove('active'));
+    document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+    document.getElementById('tab-'+id).classList.add('active');
+    document.getElementById('page-'+id).classList.add('active');
+  }
+
+  // Auto-switches protocol to wss:// if accessing via https:// Cloudflare tunnel
+  var defaultHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' 
+    ? 'ws://localhost:9090' 
+    : 'wss://dis-richards-manitoba-accessories.trycloudflare.com ';
+
+  var ros = new ROSLIB.Ros({ url: 'wss://minds-gym-lived-ship.trycloudflare.com' });
+
+  ros.on('connection', function(){
+    document.getElementById('connection-status').className = 'status-pill online';
+    document.getElementById('connection-text').innerText = 'System online';
+  });
+  ros.on('error', function(){
+    document.getElementById('connection-status').className = 'status-pill offline';
+    document.getElementById('connection-text').innerText = 'Connection failure';
+  });
+  ros.on('close', function(){
+    document.getElementById('connection-status').className = 'status-pill offline';
+    document.getElementById('connection-text').innerText = 'Bridge offline';
+  });
+
+  Chart.defaults.color = '#8792A3';
+  Chart.defaults.font.family = "'IBM Plex Mono', monospace";
+  Chart.defaults.font.size = 10.5;
+  const chartOptions = {
+    responsive:true, maintainAspectRatio:false, animation:false,
+    plugins:{ legend:{ display:false } },
+    scales:{
+      x:{ display:false },
+      y:{ grid:{ color:'rgba(255,255,255,0.04)' }, border:{ display:false } }
+    }
+  };
+  function createChart(ctxId, color){
+    let ctx = document.getElementById(ctxId).getContext('2d');
+    let gradient = ctx.createLinearGradient(0,0,0,200);
+    gradient.addColorStop(0, color+'33');
+    gradient.addColorStop(1, color+'00');
+    return new Chart(ctx, { type:'line', data:{ labels:[], datasets:[{ data:[], borderColor:color, backgroundColor:gradient, fill:true, tension:0.35, borderWidth:1.75, pointRadius:0 }] }, options:chartOptions });
+  }
+  var velChart = createChart('velocityChart', '#4FA8E0');
+  var tempChart = createChart('tempChart', '#FF5C5C');
+  var vibChart = createChart('vibChart', '#FFB020');
+  var battChart = createChart('battChart', '#3ECF8E');
+
+  function initRoster() {
+    let el = document.getElementById('roster-list');
+    el.innerHTML = '';
+    ROBOT_IDS.forEach(rId => {
+      let card = document.createElement('div');
+      card.id = 'roster-card-' + rId;
+      card.onclick = function() { selectRobot(rId); };
+      el.appendChild(card);
+    });
+    updateRoster();
+  }
+
+  function updateRoster(){
+    ROBOT_IDS.forEach(rId => {
+      let card = document.getElementById('roster-card-' + rId);
+      if(!card) return;
+
+      let t = latestTelemetry[rId];
+      let battery = t ? t.battery_pct : 100.0;
+      let status = t ? t.status : 'STANDBY';
+      let queued = (taskQueues[rId] ? taskQueues[rId].length : 0) + (activeTasks[rId] ? 1 : 0);
+
+      let dotClass = status === 'CRITICAL' ? 'critical' : status === 'WARNING' ? 'warning' : 'normal';
+      let battClass = battery < 15 ? 'crit' : battery < 35 ? 'low' : '';
+
+      card.className = 'robot-card' + (rId === selectedRobot ? ' selected' : '');
+      card.innerHTML = `
+        <div class="robot-card-top">
+          <span class="robot-id mono">${LABELS[rId]}</span>
+          <span class="robot-badge${queued>0 ? ' has-queue':''}">${queued>0 ? queued+' queued' : 'clear'}</span>
+        </div>
+        <div class="robot-meta"><span class="dot-sm ${dotClass}"></span>${status}${t ? ' · '+battery.toFixed(0)+'%':''}</div>
+        <div class="batt-track"><div class="batt-fill ${battClass}" style="width:${battery}%;"></div></div>
+      `;
+    });
+  }
+
+  function selectRobot(rId){
+    selectedRobot = rId;
+    [velChart, tempChart, vibChart, battChart].forEach(c=>{ c.data.labels=[]; c.data.datasets[0].data=[]; c.update(); });
+    resetCurrentVals();
+    updateRoster();
+    renderQueue();
+    document.getElementById('queue-title').innerText = 'Execution queue — ' + LABELS[rId];
+
+    let t = latestTelemetry[rId];
+    if (t) applyReadouts(t); else applyReadouts(null);
+  }
+
+  function resetCurrentVals(){
+    document.getElementById('velCurrentVal').innerText = '—';
+    document.getElementById('tempCurrentVal').innerText = '—';
+    document.getElementById('vibCurrentVal').innerText = '—';
+    document.getElementById('battCurrentVal').innerText = '—';
+  }
+
+  function applyReadouts(data){
+    if (!data){
+      document.getElementById('valStatus').innerText = 'STANDBY';
+      document.getElementById('valStatus').style.color = 'var(--text)';
+      document.getElementById('valBattery').innerText = '—';
+      document.getElementById('valTTC').innerText = '— min';
+      document.getElementById('valPayload').innerText = '— kg';
+      return;
+    }
+    let statusEl = document.getElementById('valStatus');
+    statusEl.innerText = data.status;
+    statusEl.style.color = data.status === 'CRITICAL' ? 'var(--red)' : (data.status === 'WARNING' ? 'var(--amber)' : 'var(--text)');
+
+    let b = document.getElementById('valBattery');
+    b.innerText = data.battery_pct.toFixed(1) + '%';
+    b.style.color = data.battery_pct < 20 ? 'var(--red)' : 'var(--text)';
+
+    let ttc = document.getElementById('valTTC');
+    ttc.innerText = data.time_to_critical_min + ' min';
+    ttc.style.color = data.time_to_critical_min < 5 ? 'var(--red)' : 'var(--text)';
+
+    document.getElementById('valPayload').innerText = data.payload_kg + ' kg';
+  }
+
+  var taskQueues  = { robot_1:[], robot_2:[], robot_3:[], robot_4:[], robot_5:[], robot_6:[] };
+  var activeTasks = { robot_1:null, robot_2:null, robot_3:null, robot_4:null, robot_5:null, robot_6:null };
+  var robotStopCounters = { robot_1:0, robot_2:0, robot_3:0, robot_4:0, robot_5:0, robot_6:0 };
+
+  function queueTask(){
+    let task = {
+      id: "CMD-" + Math.floor(Math.random()*1000),
+      pickX: parseFloat(document.getElementById('pickX').value),
+      pickY: parseFloat(document.getElementById('pickY').value),
+      dropX: parseFloat(document.getElementById('dropX').value),
+      dropY: parseFloat(document.getElementById('dropY').value)
+    };
+
+    let rId = selectedRobot;
+    let isAuto = document.getElementById('autoAssignToggle').checked;
+
+    if (isAuto) {
+      let bestCost = Infinity;
+      ROBOT_IDS.forEach(id => {
+        let t = latestTelemetry[id];
+        let tX = t && t.x !== undefined ? t.x : 0;
+        let tY = t && t.y !== undefined ? t.y : 0;
+        let batt = t && t.battery_pct !== undefined ? t.battery_pct : 100.0;
+        
+        let dist = Math.hypot(tX - task.pickX, tY - task.pickY);
+        let battPenalty = 100.0 - batt;
+        let effortPenalty = (taskQueues[id] ? taskQueues[id].length : 0) + (activeTasks[id] ? 1 : 0);
+        
+        let cost = (1.0 * dist) + (0.25 * battPenalty) + (50.0 * effortPenalty);
+        if (cost < bestCost) {
+          bestCost = cost;
+          rId = id;
+        }
+      });
+      if(rId !== selectedRobot) selectRobot(rId);
+    }
+
+    taskQueues[rId].push(task);
+    renderQueue();
+    updateRoster();
+    if (!activeTasks[rId]) processNextTask(rId);
+  }
+
+  function processNextTask(rId){
+    if (taskQueues[rId].length === 0){
+      activeTasks[rId] = null;
+      renderQueue();
+      updateRoster();
+      return;
+    }
+    activeTasks[rId] = taskQueues[rId].shift();
+    renderQueue();
+    updateRoster();
+
+    var assignClient = new ROSLIB.Service({ ros: ros, name: '/fleet/assign_task', serviceType: 'warehouse_interfaces/srv/AssignTask' });
+    var t = activeTasks[rId];
+    var request = new ROSLIB.ServiceRequest({
+      task: {
+        task_id: t.id,
+        pickup_pose:  { header:{ frame_id: rId+"/odom" }, pose:{ position:{ x:t.pickX, y:t.pickY, z:0 }, orientation:{ x:0,y:0,z:0,w:1.0 } } },
+        dropoff_pose: { header:{ frame_id: rId+"/odom" }, pose:{ position:{ x:t.dropX, y:t.dropY, z:0 }, orientation:{ x:0,y:0,z:0,w:1.0 } } },
+        priority: 100, status: 0
+      },
+      robot_id: rId
+    });
+    assignClient.callService(request, function(){ console.log('Task dispatched to '+rId); });
+  }
+
+  function renderQueue(){
+    let rId = selectedRobot;
+    let listEl = document.getElementById('queue-list');
+    let statusEl = document.getElementById('queue-status');
+    listEl.innerHTML = '';
+
+    if (activeTasks[rId] === null && taskQueues[rId].length === 0){
+      listEl.innerHTML = '<div class="empty-note">No tasks queued for '+LABELS[rId]+'. Add one on the left.</div>';
+      statusEl.innerText = 'Idle';
+      statusEl.className = 'queue-tag';
+    } else {
+      statusEl.innerText = 'Executing';
+      statusEl.className = 'queue-tag executing';
+
+      if (activeTasks[rId]){
+        let t = activeTasks[rId];
+        listEl.innerHTML += `<div class="task-row active-task">
+          <div><span class="task-tag">ACTIVE</span><span class="task-id">${t.id}</span></div>
+          <div class="coords">(${t.pickX}, ${t.pickY}) → (${t.dropX}, ${t.dropY})</div>
+        </div>`;
+      }
+      taskQueues[rId].forEach((t,i)=>{
+        listEl.innerHTML += `<div class="task-row">
+          <div><span class="task-index">${i+1}</span><span class="task-id">${t.id}</span></div>
+          <div class="coords">(${t.pickX}, ${t.pickY}) → (${t.dropX}, ${t.dropY})</div>
+        </div>`;
+      });
+    }
+
+    let strip = document.getElementById('fleet-strip');
+    strip.innerHTML = '';
+    ROBOT_IDS.forEach(id=>{
+      let n = (taskQueues[id]?taskQueues[id].length:0) + (activeTasks[id]?1:0);
+      let chip = document.createElement('span');
+      chip.className = 'fleet-chip';
+      chip.innerText = LABELS[id] + ': ' + n;
+      strip.appendChild(chip);
+    });
+  }
+
+  var telemetryListener = new ROSLIB.Topic({ ros: ros, name: '/fleet/telemetry_stream', messageType: 'std_msgs/String' });
+
+  telemetryListener.subscribe(function(message){
+    var data = JSON.parse(message.data);
+    latestTelemetry[data.robot_id] = data;
+
+    if (activeTasks[data.robot_id] !== null){
+      if (data.velocity < 0.05){
+        robotStopCounters[data.robot_id]++;
+        if (robotStopCounters[data.robot_id] > 20){
+          processNextTask(data.robot_id);
+          robotStopCounters[data.robot_id] = 0;
+        }
+      } else {
+        robotStopCounters[data.robot_id] = 0;
+      }
+    }
+  });
+
+  setInterval(function() {
+    updateRoster();
+
+    let data = latestTelemetry[selectedRobot];
+    if (data) {
+      applyReadouts(data);
+
+      document.getElementById('velCurrentVal').innerText = data.velocity.toFixed(2);
+      document.getElementById('tempCurrentVal').innerText = data.temperature_c.toFixed(1);
+      document.getElementById('vibCurrentVal').innerText = data.vibration_rms.toFixed(2);
+      document.getElementById('battCurrentVal').innerText = data.battery_pct.toFixed(1);
+
+      let now = new Date().toLocaleTimeString();
+      velChart.data.labels.push(now);  velChart.data.datasets[0].data.push(data.velocity);
+      tempChart.data.labels.push(now); tempChart.data.datasets[0].data.push(data.temperature_c);
+      vibChart.data.labels.push(now);  vibChart.data.datasets[0].data.push(data.vibration_rms);
+      battChart.data.labels.push(now); battChart.data.datasets[0].data.push(data.battery_pct);
+
+      if (velChart.data.labels.length > 40){
+        velChart.data.labels.shift();  velChart.data.datasets[0].data.shift();
+        tempChart.data.labels.shift(); tempChart.data.datasets[0].data.shift();
+        vibChart.data.labels.shift();  vibChart.data.datasets[0].data.shift();
+        battChart.data.labels.shift(); battChart.data.datasets[0].data.shift();
+      }
+
+      velChart.update();
+      tempChart.update();
+      vibChart.update();
+      battChart.update();
+    }
+  }, 250);
+
+  initRoster();
+  renderQueue();
+</script>
+</body>
+</html>
